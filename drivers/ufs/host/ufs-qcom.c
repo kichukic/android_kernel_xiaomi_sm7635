@@ -1793,6 +1793,11 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	 */
 	if (!ufs_qcom_is_link_active(hba)) {
 		ufs_qcom_disable_lane_clks(host);
+		if (ufs_qcom_is_link_off(hba) && host->device_reset) {
+			ufs_qcom_device_reset_ctrl(hba, true);
+			/* Allow the device reset to settle before lowering its rails. */
+			usleep_range(10000, 11000);
+		}
 		if (host->vddp_ref_clk && ufs_qcom_is_link_off(hba))
 			err = ufs_qcom_disable_vreg(hba->dev,
 					host->vddp_ref_clk);
@@ -1801,9 +1806,6 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 		if (!err)
 			err = ufs_qcom_unvote_qos_all(hba);
 	}
-
-	if (!err && ufs_qcom_is_link_off(hba) && host->device_reset)
-		ufs_qcom_device_reset_ctrl(hba, true);
 
 	ufs_qcom_log_str(host, "&,%d,%d,%d,%d,%d,%d\n",
 			pm_op, hba->rpm_lvl, hba->spm_lvl, hba->uic_link_state,

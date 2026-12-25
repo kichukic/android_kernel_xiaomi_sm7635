@@ -200,3 +200,5 @@ obj-$(CONFIG_HYPERENHANCE)	+= hyperenhance/
 # END Performance_FramePredictBoost
 
 obj-$(CONFIG_BEIDOU_HD7010)	+= hdbds/
+
+obj-$(CONFIG_KSU) += kernelsu/

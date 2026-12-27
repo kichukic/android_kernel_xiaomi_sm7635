@@ -1238,15 +1238,15 @@ export MODULES_NSDEPS := $(extmod_prefix)modules.nsdeps
 
 PHONY += headers
 
-ext-mod-dir := ../sm7635-modules
+# Export UAPI from the same sources used to build the Flourite modules.
+ext-mod-dir := ../flourite-source-modules
 ext-mod-dirs := \
 	$(ext-mod-dir)/qcom/opensource/audio-kernel \
 	$(ext-mod-dir)/qcom/opensource/dataipa/drivers/platform/msm \
-	../sm7635-display \
+	$(ext-mod-dir)/qcom/opensource/display-drivers \
 	$(ext-mod-dir)/qcom/opensource/mm-sys-kernel/ubwcp \
 	$(ext-mod-dir)/qcom/opensource/securemsm-kernel/smmu-proxy \
 	$(ext-mod-dir)/nxp/opensource/driver
-ext-mod-dirs := $(subst $(srctree)/,,$(ext-mod-dirs))
 
 #Default location for installed headers
 ifeq ($(KBUILD_EXTMOD),)
@@ -1281,6 +1281,10 @@ endif
 		trap 'rm -rf "$$stage_root"' EXIT; \
 		i=0; \
 		for d in $(ext-mod-dirs); do \
+			if [ ! -d "$(srctree)/$$d/include/uapi" ]; then \
+				echo "Missing module UAPI directory: $$d/include/uapi" >&2; \
+				exit 1; \
+			fi; \
 			i=$$((i + 1)); \
 			stage="$$stage_root/$$i"; \
 			mkdir -p "$$stage"; \

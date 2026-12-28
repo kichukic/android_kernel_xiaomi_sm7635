@@ -2485,7 +2485,6 @@ void cifs_put_smb_ses(struct cifs_ses *ses)
 	}
 
 	spin_lock(&cifs_tcp_ses_lock);
-	cifs_free_ipc(ses);
 	list_del_init(&ses->smb_ses_list);
 	spin_unlock(&cifs_tcp_ses_lock);
 

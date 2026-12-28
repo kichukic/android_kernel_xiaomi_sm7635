@@ -1019,6 +1019,7 @@
   dmabuf_page_pool_destroy
   dmabuf_page_pool_free
   dmabuf_page_pool_get_size
+  dma_buf_put
   dma_heap_add
   dma_heap_get_dev
   dma_heap_get_name
@@ -1305,6 +1306,7 @@
   __num_online_cpus
   sched_clock
   skb_coalesce_rx_frag
+  skb_copy_ubufs
   __skb_flow_dissect
   skb_page_frag_refill
   skb_partial_csum_set

@@ -829,10 +829,17 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 
 rx_post_err:
-	if (!ctrl->r_mem.is_r_mem)
+	dmaengine_terminate_sync(ctrl->dma_rx_channel);
+	if (!ctrl->r_mem.is_r_mem) {
 		dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
+	} else {
+		ctrl->r_mem.r_vbase = ctrl->r_mem.r_vsbase;
+		ctrl->r_mem.r_res->start = ctrl->r_mem.r_pbase;
+	}
+	ctrl->rx_base = NULL;
 rel_rx:
 	dma_release_channel(ctrl->dma_rx_channel);
+	ctrl->dma_rx_channel = NULL;
 	return ret;
 }
 
@@ -876,6 +883,7 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 rel_tx:
 	dma_release_channel(ctrl->dma_tx_channel);
+	ctrl->dma_tx_channel = NULL;
 	return ret;
 }
 
@@ -1520,15 +1528,17 @@ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
 
 	if (!ctrl->r_mem.is_r_mem) {
 		size = QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN;
-		dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
+		if (ctrl->rx_base)
+			dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
 		size = ((QCOM_SLIM_NGD_DESC_NUM + 1) * SLIM_MSGQ_BUF_LEN);
-		dma_free_coherent(dev, size, ctrl->tx_base, ctrl->tx_phys_base);
-		ctrl->tx_base = ctrl->rx_base = NULL;
+		if (ctrl->tx_base)
+			dma_free_coherent(dev, size, ctrl->tx_base, ctrl->tx_phys_base);
 	} else {
 		ctrl->r_mem.r_vbase = ctrl->r_mem.r_vsbase;
 		ctrl->r_mem.r_res->start = ctrl->r_mem.r_pbase;
 	}
 
+	ctrl->tx_base = ctrl->rx_base = NULL;
 	ctrl->dma_tx_channel = ctrl->dma_rx_channel = NULL;
 
 	return 0;

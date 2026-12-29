@@ -5,8 +5,8 @@ config KSU
 	default y
 	help
 	  Enable kernel-level root privileges on Android System.
-	  Requires CONFIG_KPROBES for kernel hooking support.
-	  Requires CONFIG_EXT4_FS for `ext4_unregister_sysfs`.
+	  Requires CONFIG_KPROBES for kernel hooking support (if SuSFS is not used).
+	  Optional CONFIG_EXT4_FS for `ext4_unregister_sysfs` (redundant with SuSFS).
 	  To compile as a module, choose M here: the
 	  module will be called kernelsu.
 
@@ -16,6 +16,29 @@ config KSU_DEBUG
 	default n
 	help
 	  Enable KernelSU debug mode.
+
+config KSU_CONTAINER_COMPAT
+	bool "Containerized Android Compatibility (WSA/Waydroid/Redroid)"
+	depends on KSU
+	default n
+	help
+	  Enable this if compiling KernelSU for a containerized Android
+	  environment like Windows Subsystem for Android (WSA), Waydroid,
+	  or Redroid.
+
+	  This forces tracking mechanisms to execute within the Android
+	  container's mount namespace instead of the host's init_task
+	  namespace, ensuring proper package visibility.
+
+config KSU_THRONE_TRACKER_ALWAYS_THREADED
+	bool "Always run throne tracker in a kthread"
+	depends on KSU && !KSU_CONTAINER_COMPAT
+	default y
+	help
+	  Runs throne_tracker in a separate kthread, including the first run.
+	  Significantly decreases boot time, but may delay crowning slightly
+	  on some FDE / FBEv1 setups.
+	  If unsure, say n.
 
 config KSU_DISABLE_MANAGER
 	bool "Disable KernelSU manager integration"
@@ -34,6 +57,14 @@ config KSU_DISABLE_POLICY
 	  Escalation will always use the default full root profile, and
 	  non-root handling will follow the global umount policy only.
 
+config KSU_X86_PATCH_SYSCALL_DISPATCHER
+	bool "Dynamically patch x64's hardened syscall dispatcher to support syscall hooks"
+	depends on KSU && X86_64
+	default n
+	help
+	  Dynamically patch x64's hardened syscall dispatcher to support syscall hooks. This is a
+	  replacement for a kernel source code patch, and is useful for x86_64 LKM mode.
+
 menu "KernelSU - SUSFS"
 config KSU_SUSFS
 	bool "KernelSU addon - SUSFS"
@@ -51,7 +82,7 @@ config KSU_SUSFS_SUS_PATH
 	  - Allow hiding the user-defined path and all its sub-paths from various system calls.
 	  - Use "add_sus_path_loop" instead of "add_sus_path" if the user-defined path is frequently modified.
 	  - Use with cautious as it may cause performance loss and will be vulnerable to side channel attacks,
-	  	just disable this feature if it doesn't work for you or you don't need it at all.
+		just disable this feature if it doesn't work for you or you don't need it at all.
 	  - Effective only on zygote spawned user app process with uid >= 10000.
 
 config KSU_SUSFS_SUS_MOUNT

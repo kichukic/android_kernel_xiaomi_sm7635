@@ -16,6 +16,7 @@
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_observer.h"
 #include "manager/throne_tracker.h"
+#include "hook/syscall_event_bridge.h"
 #include "hook/syscall_hook_manager.h"
 #include "hook/lsm_hook.h"
 #include "runtime/ksud.h"
@@ -31,6 +32,9 @@
 #include "feature/shell_su_adb_only.h"
 #include "feature/sulog.h"
 #include "infra/symbol_resolver.h"
+#include "preinit/preinit.h"
+#include "compat/samsung_defex.h"
+#include "ksu_samsung_kdp.h"
 
 #ifdef CONFIG_KSU_SUSFS
 #include <linux/susfs.h>
@@ -104,6 +108,8 @@ module_param_named(bundled, ksu_bundled, bool, 0);
 
 int __init kernelsu_init(void)
 {
+	int ret;
+
 #ifdef KSU_MANAGER_PACKAGE
 	pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) ", package name " KSU_MANAGER_PACKAGE "\n");
 #else
@@ -149,13 +155,34 @@ int __init kernelsu_init(void)
 		pr_alert("shell is allowed at init!");
 	}
 
+	pr_info("initializing symbol resolver\n");
+	ksu_init_symbol_resolver();
+	ret = ksu_samsung_kdp_init();
+	if (ret)
+		return ret;
+
 	ksu_cred = prepare_creds();
 	if (!ksu_cred) {
 		pr_err("prepare cred failed!\n");
+		ksu_samsung_kdp_exit();
 		return -ENOSYS;
 	}
 
-	ksu_init_symbol_resolver();
+	ret = ksu_selinux_inode_init();
+	if (ret) {
+		ksu_put_cred(ksu_cred);
+		ksu_cred = NULL;
+		ksu_samsung_kdp_exit();
+		return ret;
+	}
+
+	ret = ksu_samsung_defex_init();
+	if (ret) {
+		ksu_put_cred(ksu_cred);
+		ksu_cred = NULL;
+		ksu_samsung_kdp_exit();
+		return ret;
+	}
 
 #if !defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KPROBES)
 	ksu_syscall_hook_init();
@@ -202,6 +229,7 @@ int __init kernelsu_init(void)
 		ksu_load_allow_list();
 
 #if !defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KPROBES)
+		ksu_stop_ksud_execve_hook();
 		ksu_syscall_hook_manager_init();
 #endif
 
@@ -230,6 +258,8 @@ int __init kernelsu_init(void)
 
 		ksu_ksud_init();
 
+		ksu_preinit_init();
+
 		ksu_file_wrapper_init();
 	}
 
@@ -250,8 +280,10 @@ void __exit kernelsu_exit(void)
 
 	ksu_supercalls_exit();
 
-	if (!ksu_late_loaded)
+	if (!ksu_late_loaded) {
 		ksu_ksud_exit();
+		ksu_preinit_exit();
+	}
 
 	// Wait for any in-flight RCU readers (e.g. handler traversing allow_list)
 	synchronize_rcu();
@@ -281,7 +313,9 @@ void __exit kernelsu_exit(void)
 	ksu_feature_exit();
 	ksu_module_blacklist_exit();
 
-	put_cred(ksu_cred);
+	ksu_samsung_defex_exit();
+	ksu_put_cred(ksu_cred);
+	ksu_samsung_kdp_exit();
 }
 
 #if NEED_OWN_STACKPROTECTOR
@@ -296,6 +330,7 @@ MODULE_AUTHOR("weishu");
 MODULE_DESCRIPTION("Android KernelSU");
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 #endif

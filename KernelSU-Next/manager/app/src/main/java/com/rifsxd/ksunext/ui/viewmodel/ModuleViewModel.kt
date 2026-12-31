@@ -15,6 +15,7 @@ import com.rifsxd.ksunext.ui.util.getModuleSize
 import com.rifsxd.ksunext.ui.util.listModules
 import com.rifsxd.ksunext.ui.util.zygiskRequired
 import com.rifsxd.ksunext.ui.util.isZygiskImpl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +53,8 @@ class ModuleViewModel : ViewModel() {
         val webUiIconPath: String?,
         val donate: String,
         val isZygisk: Boolean,
+        // preinit state for the next boot: "", "ok", "no_space", "error" or "bootloop"
+        val preinit: String = "",
     )
 
     data class ModuleUpdateInfo(
@@ -63,6 +66,7 @@ class ModuleViewModel : ViewModel() {
 
     var isRefreshing by mutableStateOf(false)
         private set
+    private var activeFetches = 0
 
     var search by mutableStateOf("")
 
@@ -90,13 +94,13 @@ class ModuleViewModel : ViewModel() {
             it.id.contains(search, ignoreCase = true) ||
             it.name.contains(search, ignoreCase = true) ||
             HanziToPinyin.getInstance().toPinyinString(it.name).contains(search, ignoreCase = true)
-        }.sortedWith(comparator).also {
-            isRefreshing = false
-        }
+        }.sortedWith(comparator)
     }
 
 
     var isNeedRefresh by mutableStateOf(false)
+        private set
+    var hasLoaded by mutableStateOf(modules.isNotEmpty())
         private set
 
     fun markNeedRefresh() {
@@ -114,21 +118,17 @@ class ModuleViewModel : ViewModel() {
     }
 
     fun fetchModuleList() {
-        
         viewModelScope.launch {
-
+            activeFetches++
             isRefreshing = true
-
-            withContext(Dispatchers.IO) {
+            try {
                 val start = SystemClock.elapsedRealtime()
-                val oldModuleList = modules
-
-                kotlin.runCatching {
+                val loadedModules = withContext(Dispatchers.IO) {
                     val result = listModules()
                     Log.i(TAG, "result: $result")
 
                     val array = JSONArray(result)
-                    modules = (0 until array.length())
+                    (0 until array.length())
                         .asSequence()
                         .map { array.getJSONObject(it) }
                         .map { obj ->
@@ -139,9 +139,7 @@ class ModuleViewModel : ViewModel() {
                             val metaModule =
                                 obj.optInt("metamodule") != 0 ||
                                 obj.optBoolean("metamodule")
-
                             val isZygisk = isZygiskImpl(moduleDir)
-
 
                             ModuleInfo(
                                 id,
@@ -163,22 +161,22 @@ class ModuleViewModel : ViewModel() {
                                 obj.optString("actionIcon").takeIf { it.isNotBlank() },
                                 obj.optString("webuiIcon").takeIf { it.isNotBlank() },
                                 obj.optString("donate"),
-                                isZygisk
+                                isZygisk,
+                                obj.optString("preinit")
                             )
                         }.toList()
-                    isNeedRefresh = false
-                }.onFailure { e ->
-                    Log.e(TAG, "fetchModuleList: ", e)
-                    isRefreshing = false
                 }
-
-                // when both old and new is kotlin.collections.EmptyList
-                // moduleList update will don't trigger
-                if (oldModuleList === modules) {
-                    isRefreshing = false
-                }
-
+                modules = loadedModules
+                isNeedRefresh = false
                 Log.i(TAG, "load cost: ${SystemClock.elapsedRealtime() - start}, modules: $modules")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "fetchModuleList: ", e)
+            } finally {
+                hasLoaded = true
+                activeFetches--
+                isRefreshing = activeFetches > 0
             }
         }
     }

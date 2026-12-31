@@ -29,6 +29,7 @@
 #include "selinux/selinux.h"
 #include "hook/syscall_hook.h"
 #include "hook/syscall_event_bridge.h"
+#include "preinit/preinit.h"
 
 #include "linux/jump_label.h"
 
@@ -179,6 +180,7 @@ int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
             char buf[16];
             if (check_argv(*argv, 1, "second_stage", buf, sizeof(buf))) {
                 pr_info("/system/bin/init second_stage executed\n");
+                ksu_preinit_release();
                 ksu_selinux_hide_handle_second_stage();
                 apply_kernelsu_rules();
                 cache_sid();
@@ -195,6 +197,7 @@ int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
             char buf[16];
             if (check_argv(*argv, 1, "-Xzygote", buf, sizeof(buf))) {
                 pr_info("exec zygote, /data prepared, second_stage: %d\n", !static_key_enabled(&is_init_second_stage_not_executed));
+                ksu_preinit_release();
                 on_post_fs_data();
                 cache_sid();
                 setup_ksu_cred();
@@ -219,6 +222,7 @@ void ksu_handle_execveat_ksud(const char *path, struct user_arg_ptr *argv)
             char buf[16];
             if (check_argv(*argv, 1, "second_stage", buf, sizeof(buf))) {
                 pr_info("/system/bin/init second_stage executed\n");
+                ksu_preinit_release();
                 ksu_selinux_hide_handle_second_stage();
                 apply_kernelsu_rules();
                 cache_sid();
@@ -235,6 +239,7 @@ void ksu_handle_execveat_ksud(const char *path, struct user_arg_ptr *argv)
             char buf[16];
             if (check_argv(*argv, 1, "-Xzygote", buf, sizeof(buf))) {
                 pr_info("exec zygote, /data prepared, second_stage: %d\n", !static_key_enabled(&is_init_second_stage_not_executed));
+                ksu_preinit_release();
                 on_post_fs_data();
                 static_branch_disable(&is_first_zygote);
                 ksu_stop_ksud_execve_hook();
@@ -250,7 +255,8 @@ static struct file_operations fops_proxy;
 static ssize_t ksu_rc_pos = 0;
 const size_t ksu_rc_len = sizeof(KERNEL_SU_RC) - 1;
 
-// Prefer /metadata/watchdog/ when present, else /metadata.
+// Prefer /metadata/vold, else /metadata/watchdog, else /metadata.
+#define MODULE_RC_PATH_VOLD "/metadata/vold/ksu/modules.rc"
 #define MODULE_RC_PATH_WATCHDOG "/metadata/watchdog/ksu/modules.rc"
 #define MODULE_RC_PATH_DEFAULT "/metadata/ksu/modules.rc"
 static char *module_rc_buf;
@@ -259,7 +265,12 @@ static ssize_t module_rc_pos;
 
 static struct file *open_module_rc(const char **chosen_path)
 {
-    struct file *f = filp_open(MODULE_RC_PATH_WATCHDOG, O_RDONLY, 0);
+    struct file *f = filp_open(MODULE_RC_PATH_VOLD, O_RDONLY, 0);
+    if (!IS_ERR(f)) {
+        *chosen_path = MODULE_RC_PATH_VOLD;
+        return f;
+    }
+    f = filp_open(MODULE_RC_PATH_WATCHDOG, O_RDONLY, 0);
     if (!IS_ERR(f)) {
         *chosen_path = MODULE_RC_PATH_WATCHDOG;
         return f;
@@ -465,11 +476,7 @@ static bool is_init_rc(struct file *fp)
         return false;
     }
 
-    const char *short_name = fp->f_path.dentry->d_name.name;
-    if (strcmp(short_name, "init.rc")) {
-        // we are only interest `init.rc` file name file
-        return false;
-    }
+    // Bind mounts retain the source dentry name, so match the mounted path.
     char path[256];
     char *dpath = d_path(&fp->f_path, path, sizeof(path));
 
@@ -543,24 +550,37 @@ void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_p
 #ifdef CONFIG_KSU_SUSFS
 void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)
 {
-    loff_t new_size = *kstat_size_ptr + ksu_rc_len;
+    loff_t orig_size = *kstat_size_ptr;
+    size_t extra = 0;
+    bool is_rc = false;
     struct file *file = fget(fd);
 
-    if (!file)
-        return;
-
-    if (is_init_rc(file)) {
-        pr_info("stat init.rc");
-        pr_info("adding ksu_rc_len: %lld -> %lld", *kstat_size_ptr, new_size);
-        *kstat_size_ptr = new_size;
+    if (file) {
+        if (is_init_rc(file)) {
+            pr_info("stat init.rc");
+            is_rc = true;
+            load_module_rc_once();
+        }
+        fput(file);
     }
-    fput(file);
+
+    if (is_rc) {
+        extra = ksu_rc_len + module_rc_len;
+        *kstat_size_ptr = orig_size + extra;
+        pr_info("adding rc len: %lld -> %lld (static=%zu module=%zu)", orig_size, *kstat_size_ptr, ksu_rc_len, module_rc_len);
+    }
 }
 #endif
 
 static unsigned int volumedown_pressed_count = 0;
+static unsigned int volumeup_pressed_count = 0;
 
 static bool is_volumedown_enough(unsigned int count)
+{
+    return count >= 3;
+}
+
+static bool is_volumeup_enough(unsigned int count)
 {
     return count >= 3;
 }
@@ -574,7 +594,6 @@ int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *v
 
     if (*type == EV_KEY && *code == KEY_VOLUMEDOWN) {
         int val = *value;
-        pr_info("KEY_VOLUMEDOWN val: %d\n", val);
         if (val) {
 #ifdef CONFIG_KSU_SUSFS
             // - We cannot call static_branch_disable() here as we are within the
@@ -593,7 +612,32 @@ int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *v
         }
     }
 
+    if (*type == EV_KEY && *code == KEY_VOLUMEUP) {
+        int val = *value;
+        if (val) {
+#ifdef CONFIG_KSU_SUSFS
+            // - We cannot call static_branch_disable() here as we are within the
+            //   spinlock section, which is not sleepable.
+            // - So if volumeup is enough, just do nothing until it gets disabled by on_post_fs_data().
+            if (is_volumeup_enough(volumeup_pressed_count))
+                return 0;
+#endif
+            // key pressed, count it
+            volumeup_pressed_count += 1;
+#ifndef CONFIG_KSU_SUSFS
+            if (is_volumeup_enough(volumeup_pressed_count)) {
+                ksu_stop_input_hook_runtime();
+            }
+#endif
+        }
+    }
+
     return 0;
+}
+
+bool ksu_is_fastbootd_requested(void)
+{
+    return !ksu_boot_completed && is_volumeup_enough(volumeup_pressed_count);
 }
 
 bool ksu_is_safe_mode()
@@ -755,8 +799,7 @@ void ksu_stop_input_hook_runtime(void)
         return;
     }
     input_hook_stopped = true;
-    bool ret = schedule_work(&stop_input_hook_work);
-    pr_info("unregister input kprobe: %d!\n", ret);
+    schedule_work(&stop_input_hook_work);
 }
 #endif
 

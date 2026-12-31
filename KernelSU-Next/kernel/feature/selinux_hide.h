@@ -20,11 +20,9 @@ extern struct page *fake_status;
 struct static_key_false;
 extern struct static_key_false fake_status_initialize_key;
 
-struct selinux_state;
-#ifdef CONFIG_KSU_SUSFS
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
-extern struct selinux_state fake_state;
-#endif
-#endif
+struct file;
+ssize_t my_write_context(struct file *file, char *buf, size_t size);
+ssize_t my_write_access(struct file *file, char *buf, size_t size);
+int my_setprocattr(const char *name, void *value, size_t size);
 
 #endif

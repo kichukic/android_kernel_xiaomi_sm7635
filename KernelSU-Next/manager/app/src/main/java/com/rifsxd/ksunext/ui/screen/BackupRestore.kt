@@ -1,6 +1,9 @@
 package com.rifsxd.ksunext.ui.screen
 
+import com.rifsxd.ksunext.ui.navigation.*
+
 import android.app.Activity.RESULT_OK
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -25,17 +29,17 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.dropUnlessResumed
-import com.ramcosta.composedestinations.annotation.Destination
-import com.ramcosta.composedestinations.annotation.RootGraph
-import com.ramcosta.composedestinations.navigation.DestinationsNavigator
-import com.ramcosta.composedestinations.navigation.EmptyDestinationsNavigator
 import com.rifsxd.ksunext.R
+import com.rifsxd.ksunext.ui.component.AppTopBar
+import com.rifsxd.ksunext.ui.component.ExpressiveSnackbarHost
 import com.rifsxd.ksunext.ksuApp
 import com.rifsxd.ksunext.ui.LocalNavBarEnabled
 import com.rifsxd.ksunext.ui.LocalScrollState
 import com.rifsxd.ksunext.ui.component.rememberLoadingDialog
+import com.rifsxd.ksunext.ui.component.stackShape
+import com.rifsxd.ksunext.ui.component.switchItemColors
+import com.rifsxd.ksunext.ui.component.SectionTitle
 import com.rifsxd.ksunext.ui.rememberScrollConnection
-import com.rifsxd.ksunext.ui.util.LocalSnackbarHost
 import com.rifsxd.ksunext.ui.util.reboot
 import com.topjohnwu.superuser.ShellUtils
 import com.topjohnwu.superuser.io.SuFile
@@ -159,11 +163,10 @@ private suspend fun restoreAllowlistFromUri(uri: Uri): Boolean = withContext(Dis
 // ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Destination<RootGraph>
 @Composable
 fun BackupRestoreScreen(navigator: DestinationsNavigator) {
-    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
-    val snackBarHost = LocalSnackbarHost.current
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    val snackBarHost = remember { SnackbarHostState() }
 
     val scrollState = LocalScrollState.current
     val navBarEnabled = LocalNavBarEnabled.current
@@ -178,7 +181,7 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
             )
         },
         snackbarHost = {
-            SnackbarHost(
+            ExpressiveSnackbarHost(
                 hostState = snackBarHost,
                 modifier = Modifier.padding(
                     bottom = navBarPadding
@@ -190,9 +193,11 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
         )
     ) { paddingValues ->
         val loadingDialog = rememberLoadingDialog()
-        val context       = LocalContext.current
+        val context: Context = LocalContext.current
         val scope         = rememberCoroutineScope()
-
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val softRebootAfterModuleFlash = prefs.getBoolean("soft_reboot_after_module_flash", false)
+        
         // Track which backup/restore type was last requested so the single
         // launcher knows what to do when the file-picker returns.
         val lastBackupType  = rememberSaveable { mutableStateOf("module") }
@@ -247,7 +252,7 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                         duration = SnackbarDuration.Long
                     )
                     if (result == SnackbarResult.ActionPerformed) {
-                        reboot()
+                        reboot(if (softRebootAfterModuleFlash) "soft-reboot" else "")
                     }
                 } else {
                     snackBarHost.showSnackbar(
@@ -281,12 +286,16 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                     }
                 }
                 .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navBarPadding),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
 
             // ── Module backup ─────────────────────────────────────────────────
+            SectionTitle(stringResource(R.string.home_module_count_plural))
             val moduleBackup = stringResource(R.string.module_backup)
             ListItem(
-                leadingContent = { Icon(Icons.Filled.Backup, moduleBackup) },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                leadingContent = { Icon(Icons.Filled.Backup, null, tint = MaterialTheme.colorScheme.primary) },
                 headlineContent = {
                     Text(
                         text = moduleBackup,
@@ -294,7 +303,7 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                         fontWeight = FontWeight.SemiBold
                     )
                 },
-                modifier = Modifier.clickable {
+                modifier = Modifier.clip(stackShape(isFirst = true)).clickable {
                     val ts        = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                     val suggested = "modules_backup_$ts.tar"
                     lastBackupName.value  = suggested
@@ -312,22 +321,21 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
             // ── Module restore ────────────────────────────────────────────────
             val moduleRestore = stringResource(R.string.module_restore)
             ListItem(
+                colors = switchItemColors(checked = false),
                 leadingContent = {
                     Icon(
                         Icons.Filled.Restore,
-                        moduleRestore,
-                        tint = MaterialTheme.colorScheme.onSurface
+                        null,
                     )
                 },
                 headlineContent = {
                     Text(
                         text = moduleRestore,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        fontWeight = FontWeight.SemiBold
                     )
                 },
-                modifier = Modifier.clickable {
+                modifier = Modifier.clip(stackShape(isLast = true)).clickable {
                     lastRestoreType.value = "module"
                     openRestoreLauncher.launch(
                         Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -338,12 +346,12 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                 }
             )
 
-            HorizontalDivider(thickness = Dp.Hairline)
-
             // ── Allowlist backup ──────────────────────────────────────────────
+            SectionTitle(stringResource(R.string.section_allowlist))
             val allowlistBackup = stringResource(R.string.allowlist_backup)
             ListItem(
-                leadingContent = { Icon(Icons.Filled.Backup, allowlistBackup) },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                leadingContent = { Icon(Icons.Filled.Backup, null, tint = MaterialTheme.colorScheme.primary) },
                 headlineContent = {
                     Text(
                         text = allowlistBackup,
@@ -351,7 +359,7 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                         fontWeight = FontWeight.SemiBold
                     )
                 },
-                modifier = Modifier.clickable {
+                modifier = Modifier.clip(stackShape(isFirst = true)).clickable {
                     val ts        = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                     val suggested = "allowlist_backup_$ts.tar"
                     lastBackupName.value  = suggested
@@ -369,7 +377,8 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
             // ── Allowlist restore ─────────────────────────────────────────────
             val allowlistRestore = stringResource(R.string.allowlist_restore)
             ListItem(
-                leadingContent = { Icon(Icons.Filled.Restore, allowlistRestore) },
+                colors = switchItemColors(checked = false),
+                leadingContent = { Icon(Icons.Filled.Restore, null) },
                 headlineContent = {
                     Text(
                         text = allowlistRestore,
@@ -377,7 +386,7 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                         fontWeight = FontWeight.SemiBold
                     )
                 },
-                modifier = Modifier.clickable {
+                modifier = Modifier.clip(stackShape(isLast = true)).clickable {
                     lastRestoreType.value = "allowlist"
                     openRestoreLauncher.launch(
                         Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -397,11 +406,10 @@ private fun TopBar(
     onBack: () -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null
 ) {
-    TopAppBar(
+    AppTopBar(
         title = {
             Text(
                 text = stringResource(R.string.backup_restore),
-                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Black
             )
         },
@@ -410,9 +418,6 @@ private fun TopBar(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
             }
         },
-        windowInsets = WindowInsets.safeDrawing.only(
-            WindowInsetsSides.Top + WindowInsetsSides.Horizontal
-        ),
         scrollBehavior = scrollBehavior
     )
 }

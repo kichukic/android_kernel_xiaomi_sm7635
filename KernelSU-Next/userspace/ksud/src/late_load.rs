@@ -36,6 +36,10 @@ fn dump_process_info(label: &str) {
 }
 
 pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Result<()> {
+    // Stage the daemon while the loader still has its original credentials
+    // and SELinux context. A late-loaded module can change both before the
+    // normal install path gets a chance to copy the executable.
+    utils::stage_daemon().context("Failed to stage ksud before late load")?;
     utils::daemonize(false)?;
     info!("late-load command triggered!");
     dump_process_info("late-load start");
@@ -50,7 +54,6 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
             Ok,
         )?;
         info!("Detected KMI: {kmi}");
-
 
         // 3. Get kernelsu.ko from embedded assets
         let ko_name = format!("{kmi}_kernelsu.ko");
@@ -74,13 +77,19 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
     // will be blocked by SELinux because its fsec->sid is still u:r:su:s0 instead of u:r:ksu:s0.
     utils::reset_std()?;
 
+    // Late-load inherits the caller's mount namespace, so switch to init's.
+    utils::switch_mnt_ns(1).context("Failed to switch to init mount namespace")?;
+
     utils::umask(0);
 
     if let Err(e) = crate::module_config::clear_all_temp_configs() {
         warn!("clear temp configs failed: {e}");
     }
 
-    utils::install(None).context("Failed to install ksud")?;
+    utils::finish_install(None).context("Failed to finish ksud installation")?;
+
+    crate::module::init_module_dirs();
+    crate::hot_install::clean_trash();
 
     // 5. Handle module updates
     if let Err(e) = handle_updated_modules() {
@@ -135,7 +144,9 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
 
     // 14. Restart Manager so it gets a fresh ksu fd from the newly loaded kernel module
     info!("Restarting KernelSU Next Manager {package_name}...");
-    let _ = Command::new("am").args(["force-stop", package_name]).status();
+    let _ = Command::new("am")
+        .args(["force-stop", package_name])
+        .status();
     let _ = Command::new("am")
         .args([
             "start",
